@@ -143,12 +143,24 @@ fi
 
 echo "⚡ 正在配置 KernelSU Next..."
 cd kernel_platform
-curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
+
+if [ "$SUSFS" == "On" ]; then
+  echo "📦 SUSFS On: 使用 pershoot/KernelSU-Next 的 dev-susfs 分支"
+  curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
+else
+  echo "📦 SUSFS Off: 使用官方 KernelSU-Next 的 stable 分支"
+  curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/stable/kernel/setup.sh" | bash -s stable
+fi
 
 cd KernelSU-Next
-KSU_VERSION=$(expr $(curl -sI "https://api.github.com/repos/KernelSU-Next/KernelSU-Next/commits?sha=dev&per_page=1" | grep -i "link:" | sed -n 's/.*page=\([0-9]*\)>; rel="last".*/\1/p') "+" 30000)
+
+if [ "$SUSFS" == "On" ] && git show-ref --verify --quiet refs/remotes/origin/dev; then
+  KSU_VERSION=$(expr $(git rev-list --count refs/remotes/origin/dev) + 30000)
+else
+  KSU_VERSION=$(expr $(git rev-list --count HEAD) + 30000)
+fi
+
 export KSUVER=$(expr $KSU_VERSION)
-sed -i "s/DKSU_VERSION=11998/DKSU_VERSION=${KSU_VERSION}/" kernel/Makefile
 
 echo "✅ KernelSU Next 版本信息配置完成."
 cd ../..
@@ -168,7 +180,7 @@ if [ "$SUSFS" == "On" ]; then
   cp ../susfs4oki/kernel_patches/fs/* ./common/fs/
   cp ../susfs4oki/kernel_patches/include/linux/* ./common/include/linux/
 else
-  cp ../kernel_patches/next/scope_min_manual_hooks_v1.6.patch ./common/
+  echo "ℹ️ SUSFS Off 不应用 SUSFS / MANUAL_HOOK 额外补丁"
 fi
 
 cp ../kernel_patches/zram/001-lz4.patch ./common/
@@ -223,8 +235,7 @@ if [ "$SUSFS" == "On" ]; then
   cp ../../kernel_patches/69_hide_stuff.patch ./
   patch -p1 -F 3 < 69_hide_stuff.patch || true
 else
-  echo "📦 应用 MANUAL_HOOK 补丁..."
-  patch -p1 --fuzz=3 < scope_min_manual_hooks_v1.6.patch
+  echo "ℹ️ SUSFS Off 使用官方 KPROBES Hook，跳过 MANUAL_HOOK 补丁"
 fi
 
 echo "✅ 所有补丁应用完成"
@@ -279,10 +290,9 @@ CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
 CONFIG_KSU_SUSFS_SUS_MAP=y
 EOT
 else
-    echo "📦 启用 MANUAL_HOOK..."
+    echo "📦 SUSFS Off 使用官方 KernelSU-Next KPROBES Hook..."
     cat <<EOT >> "$DEFCONFIG_PATH"
-CONFIG_KSU_SUSFS=n
-CONFIG_KSU_MANUAL_HOOK=y
+CONFIG_KPROBES=y
 EOT
 fi
 
