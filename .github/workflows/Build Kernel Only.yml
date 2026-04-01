@@ -360,15 +360,13 @@ jobs:
             'https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/GKI/01.6.1+_disable_crc_checks_for_lkms.patch'
           curl -fsSLo '02.fix_restore cgroup file prefix handling .patch' \
             'https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/GKI/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch'
-          # DroidSpaces 仓库当前不再直接提供 03/04 raw 文件，这里取等价补丁并保留原文件名。
-          curl -fsSLo '03.5.15+_use_android_abi_padding_for_posix_mqueue.patch' \
-            'https://raw.githubusercontent.com/natsumerinchan/GKI_KernelSU_SUSFS/new/lxc_docker_patches/a13-5.15/GKI_use_Android_ABI_padding_for_POSIX_MQUEUE_user_struct_fields.patch'
+          # 这套 6.1 源码的 mqueue 已经走 ucounts 路径，不再使用 user_struct.mq_bytes，
+          # 因此不要应用 03 这条 POSIX_MQUEUE 补丁。
           curl -fsSLo '04.use_android_abi_padding_for_sysvipc_task_struct.patch' \
             'https://raw.githubusercontent.com/natsumerinchan/GKI_KernelSU_SUSFS/new/lxc_docker_patches/a14-6.1/gki_use_Android_ABI_padding_for_SYSVIPC_task_struct_fields.patch'
 
           patch -p1 -N -F 3 < '01.6.1+_disable_crc_checks_for_lkms.patch'
           patch -p1 -N -F 3 < '02.fix_restore cgroup file prefix handling .patch'
-          patch -p1 -N -F 3 < '03.5.15+_use_android_abi_padding_for_posix_mqueue.patch'
           patch -p1 -N -F 3 < '04.use_android_abi_padding_for_sysvipc_task_struct.patch'
 
       - name: "⚙️ Configure Kernel Options | 配置内核选项"
