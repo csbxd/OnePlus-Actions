@@ -26,6 +26,7 @@ SUSFS=$(ask "是否启用 SUSFS? (On/Off)" "On")
 lz4kd=$(ask "是否启用 lz4kd? (6.1 关闭时使用 lz4 + zstd; 6.6 关闭时使用 lz4) (On/Off)" "Off")
 bbr=$(ask "是否启用 BBR 拥塞控制算法? (On/Off)" "Off")
 bbg=$(ask "是否启用 Baseband-Guard 基带防护? (On/Off)" "On")
+droidspaces=$(ask "是否启用 DroidSpaces? (仅支持 6.1) (On/Off)" "Off")
 proxy=$(ask "是否添加代理性能优化? (如为联发科 CPU 必须选择 Off) (On/Off)" "On")
 UNICODE_BYPASS=$(ask "是否添加Unicode零宽绕过修复补丁(高内核版本不推荐开启, 建议使用 https://t.me/real5ec1cff/271 无痛修复) (On/Off)" "Off")
 
@@ -42,11 +43,21 @@ echo "是否启用 SUSFS           : $SUSFS"
 echo "是否启用 lz4kd           : $lz4kd"
 echo "是否启用 BBR             : $bbr"
 echo "是否启用 Baseband-Guard  : $bbg"
+echo "是否启用 DroidSpaces     : $droidspaces"
 echo "是否启用代理优化          : $proxy"
 echo "是否启用 Unicode 绕过修复 : $UNICODE_BYPASS"
 echo "================================================="
 read -p "按回车键开始构建流程..."
 clear
+
+if [ "$droidspaces" = "On" ] && [ "$KERNEL_VERSION" != "6.1" ]; then
+  echo "❌ 当前仅支持在 6.1 内核上注入 DroidSpaces 配置"
+  exit 1
+fi
+
+if [ "$droidspaces" = "On" ] && [ "$bbg" = "On" ]; then
+  echo "ℹ️ DroidSpaces On 时自动跳过 Baseband-Guard"
+fi
 
 echo "📦 正在准备构建工作空间..."
 WORKSPACE=$PWD/build_workspace
@@ -131,7 +142,7 @@ fi
 
 echo "✅ 内核仓库准备完毕并完成版本号清理"
 
-if [ "$bbg" = "On" ]; then
+if [ "$bbg" = "On" ] && [ "$droidspaces" = "Off" ]; then
     set -e
     cd kernel_platform/common
     echo "🛡️ 正在配置 Baseband-Guard 基带防护..."
@@ -270,6 +281,24 @@ if [ "$KERNEL_VERSION" = "6.6" ]; then
   cd ../..
 fi
 
+if [ "$droidspaces" = "On" ]; then
+  cd kernel_platform/common
+  echo "📦 正在注入 DroidSpaces 6.1 补丁..."
+  curl -fsSLo '01.6.1+_disable_crc_checks_for_lkms.patch' \
+    'https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/GKI/01.6.1+_disable_crc_checks_for_lkms.patch'
+  curl -fsSLo '02.fix_restore cgroup file prefix handling .patch' \
+    'https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/GKI/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch'
+  # 这套 6.1 源码的 mqueue 已经走 ucounts 路径，不再使用 user_struct.mq_bytes，
+  # 因此不要应用 03 这条 POSIX_MQUEUE 补丁。
+  curl -fsSLo '04.use_android_abi_padding_for_sysvipc_task_struct.patch' \
+    'https://raw.githubusercontent.com/natsumerinchan/GKI_KernelSU_SUSFS/new/lxc_docker_patches/a14-6.1/gki_use_Android_ABI_padding_for_SYSVIPC_task_struct_fields.patch'
+
+  patch -p1 -N -F 3 < '01.6.1+_disable_crc_checks_for_lkms.patch'
+  patch -p1 -N -F 3 < '02.fix_restore cgroup file prefix handling .patch'
+  patch -p1 -N -F 3 < '04.use_android_abi_padding_for_sysvipc_task_struct.patch'
+  cd ../..
+fi
+
 echo "⚙️ 正在配置内核编译选项..."
 DEFCONFIG_PATH="$WORKSPACE/kernel_workspace/kernel_platform/common/arch/arm64/configs/gki_defconfig"
 
@@ -300,7 +329,7 @@ fi
 echo "CONFIG_TMPFS_XATTR=y" >> "$DEFCONFIG_PATH"
 echo "CONFIG_TMPFS_POSIX_ACL=y" >> "$DEFCONFIG_PATH"
 
-if [ "$bbg" = "On" ]; then
+if [ "$bbg" = "On" ] && [ "$droidspaces" = "Off" ]; then
   echo "⚡ 配置 BBG 中..."
   cat <<EOT >> "$DEFCONFIG_PATH"
 CONFIG_BBG=y
@@ -372,6 +401,26 @@ fi
 
 echo "CONFIG_HEADERS_INSTALL=n" >> "$DEFCONFIG_PATH"
 
+if [ "$droidspaces" = "On" ]; then
+  echo "📦 注入 DroidSpaces 最小化配置..."
+  cat <<EOT >> "$DEFCONFIG_PATH"
+CONFIG_SYSCTL=y
+CONFIG_SYSVIPC=y
+CONFIG_POSIX_MQUEUE=y
+CONFIG_NAMESPACES=y
+CONFIG_PID_NS=y
+CONFIG_IPC_NS=y
+CONFIG_UTS_NS=y
+CONFIG_USER_NS=y
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+CONFIG_CGROUPS=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_MEMCG=y
+EOT
+fi
+
 sed -i 's/check_defconfig//' "$WORKSPACE/kernel_workspace/kernel_platform/common/build.config.gki"
 
 echo "✅ defconfig 配置更新完成"
@@ -416,7 +465,13 @@ if [ -z "$IMAGE_PATH" ]; then echo "❌ 严重错误：编译完成后未找到 
 echo "✅ 已找到 Kernel Image: $IMAGE_PATH"
 cp "$IMAGE_PATH" ./AnyKernel3/Image
 
-if [ "$lz4kd" = "On" ]; then
+if [ "$droidspaces" = "On" ] && [ "$lz4kd" = "On" ]; then
+  ARTIFACT_NAME="${FEIL}_KernelSU_Next_lz4kd_DroidSpaces_${KSUVER}"
+elif [ "$droidspaces" = "On" ] && [ "$KERNEL_VERSION" = "6.1" ]; then
+  ARTIFACT_NAME="${FEIL}_KernelSU_Next_lz4_zstd_DroidSpaces_${KSUVER}"
+elif [ "$droidspaces" = "On" ]; then
+  ARTIFACT_NAME="${FEIL}_KernelSU_Next_DroidSpaces_${KSUVER}"
+elif [ "$lz4kd" = "On" ]; then
   ARTIFACT_NAME="${FEIL}_KernelSU_Next_lz4kd_${KSUVER}"
 elif [ "$KERNEL_VERSION" = "6.1" ]; then
   ARTIFACT_NAME="${FEIL}_KernelSU_Next_lz4_zstd_${KSUVER}"
